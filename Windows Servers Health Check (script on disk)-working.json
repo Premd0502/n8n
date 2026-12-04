@@ -1,0 +1,352 @@
+{
+  "name": "Windows Servers Health Check (script on disk)-working",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "6fe15bff-70b3-49e1-a3db-6a62a1020569",
+      "name": "Every 15 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -656,
+        64
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "bda1ccf0-f50e-4482-8cc1-be68722dfa4f",
+      "name": "Manual test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -656,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs the health script already deployed on each Windows server (one-time copy - see setup notes).\n// Short command: no length limit, no encoding tricks, works with cmd OR PowerShell as the SSH default shell.\nconst INTERVAL_MIN = 15;                    // keep equal to the Schedule Trigger interval\nconst SCRIPT_PATH = \"C:\\\\Scripts\\\\WindowsHealth.ps1\";\nconst WINDOW_MIN = INTERVAL_MIN + 1;        // event-log lookback = interval + 1 min (no gaps, no duplicates)\n\nconst cmd = \"powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \" + SCRIPT_PATH + \" -WindowMin \" + WINDOW_MIN;\nreturn [{ json: { cmd } }];\n"
+      },
+      "id": "fb6a23c5-3936-462d-955b-4889747335d2",
+      "name": "Build PowerShell command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -368,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "command": "={{ $json.cmd }}",
+        "cwd": "="
+      },
+      "id": "364c2452-6026-46a0-99af-64379fc1b0bb",
+      "name": "SSH - Server 1",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "sshPassword": {
+          "id": "PgvdAquKY5Inrowe",
+          "name": "MPIGRS-90-3"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Select the saved SSH credential for server 1"
+    },
+    {
+      "parameters": {
+        "command": "={{ $json.cmd }}",
+        "cwd": "="
+      },
+      "id": "5e553069-30da-4005-8316-cb8725a2d7b8",
+      "name": "SSH - Server 2",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        0,
+        160
+      ],
+      "credentials": {
+        "sshPassword": {
+          "id": "6BcDXMxRXGG0Lvhk",
+          "name": "mpigrs-90-5"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Select the saved SSH credential for server 2"
+    },
+    {
+      "parameters": {
+        "command": "={{ $json.cmd }}",
+        "cwd": "="
+      },
+      "id": "f0eac04a-0024-473c-aa51-f91c6c507406",
+      "name": "SSH - Server 3",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        0,
+        320
+      ],
+      "credentials": {
+        "sshPassword": {
+          "id": "S9U9cw2bAYv5GK9p",
+          "name": "MPIGRS-90-7"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "notes": "Select the saved SSH credential for server 3"
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "id": "2c77f208-011e-4394-958a-19da19747940",
+      "name": "Wait for all 3",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        304,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===================== CONFIG (edit here) =====================\nconst SSH_NODES = ['SSH - Server 1', 'SSH - Server 2', 'SSH - Server 3']; // must match the SSH node names\nconst TZ = 'Asia/Kolkata';\nconst INTERVAL_MIN = 15;       // keep equal to the Schedule Trigger interval\nconst DAILY_REPORT_HOUR = 9;   // one \"all clear\" summary per day at this hour (24h, TZ above)\nconst REPEAT_HOURS = 4;        // re-send an unchanged open alert every N hours\nconst T = {\n  cpu:             { warn: 80,  crit: 90 },   // % average over ~3 s\n  cpuQueuePerCore: { warn: 2,   crit: 4 },    // processor queue length / cores\n  mem:             { warn: 85,  crit: 95 },   // % physical RAM used\n  commit:          { warn: 85,  crit: 95 },   // % committed (RAM + pagefile)\n  diskFreePct:     { warn: 20,  crit: 10 },   // % free per volume\n  diskFreeGB:      { crit: 5 },               // absolute free GB floor\n  latencyMs:       { warn: 20,  crit: 50 },   // avg disk sec/read|write in ms\n  queue:           { warn: 4,   crit: 8 },    // current disk queue length\n  minIops:         5,                         // ignore latency on idle disks\n  failedLogons:    { warn: 50,  crit: 200 },  // 4625 events in the window\n  sqlPLE:          { warn: 300 },             // page life expectancy (s)\n  sqlCacheHit:     { warn: 95 },              // buffer cache hit ratio %\n};\nconst IGNORE_SERVICES = ['gupdate', 'gupdatem', 'sppsvc', 'RemoteRegistry', 'MapsBroker', 'edgeupdate', 'edgeupdatem', 'TrustedInstaller', 'WbioSrvc', 'CDPSvc', 'tiledatamodelsvc'];\nconst IGNORE_EVENTS = [ // noisy, harmless events\n  { p: /DistributedCOM/i, ids: [10016] },\n  { p: /Schannel/i, ids: [36871, 36874, 36887, 36888] },\n];\nconst KNOWN = [ // events that are always serious (CRITICAL); svc:true = WARNING unless level is Critical\n  { ids: [41],   p: /Kernel-Power/i,                 d: 'Unexpected reboot / power loss' },\n  { ids: [6008], p: /EventLog/i,                     d: 'Unexpected shutdown' },\n  { ids: [1001], p: /BugCheck|SystemErrorReporting/i, d: 'BugCheck (BSOD)' },\n  { ids: [55, 98, 137, 140], p: /Ntfs/i,             d: 'NTFS / file-system corruption' },\n  { ids: [7, 11, 51, 129, 153], p: /^disk$|stor|ntfs|iastor|megasas|lsi|vhdmp|vmbus/i, d: 'Disk / storage hardware error' },\n  { ids: [2013], p: /^Srv$/i,                        d: 'Volume out of disk space' },\n  { ids: [7000, 7001, 7009, 7011, 7023, 7031, 7034], p: /Service Control Manager/i, d: 'Service failure / crash', svc: true },\n];\n// ==============================================================\n\nconst num = v => (v === null || v === undefined || v === '' || isNaN(+v)) ? null : +v;\nconst arr = x => Array.isArray(x) ? x : (x == null ? [] : [x]);\nconst esc = s => String(s ?? '').replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\nconst hi = (v, w, c) => v == null ? null : (c != null && v >= c ? 'CRITICAL' : (w != null && v >= w ? 'WARNING' : null));\nconst lo = (v, w, c) => v == null ? null : (c != null && v <= c ? 'CRITICAL' : (w != null && v <= w ? 'WARNING' : null));\nconst issues = [];\nconst add = (server, sev, cat, key, msg) => issues.push({ server, sev, cat, key, msg });\n\nconst servers = [];\nfor (const nodeName of SSH_NODES) {\n  let j = {};\n  try { j = ($(nodeName).all()[0] || {}).json || {}; }\n  catch (e) { j = { error: 'No data from node ' + nodeName }; }\n\n  let d = null, err = null;\n  if (j.error) err = typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error));\n  else if (j.code !== undefined && j.code !== 0) err = 'Remote exit code ' + j.code + ': ' + String(j.stderr || j.stdout || '').slice(0, 300);\n  else {\n    const out = String(j.stdout || ''); const i = out.indexOf('{');\n    try { d = JSON.parse(out.slice(i)); }\n    catch (e) { err = out.trim() ? 'Unparseable output: ' + out.slice(0, 200) : 'SSH login worked but the script returned NO output (script missing/empty on the server, or blocked). stderr: ' + (String(j.stderr || '').slice(0, 200) || 'none'); }\n  }\n\n  const srv = { node: nodeName, name: nodeName, d, err, io: [], status: 'HEALTHY' };\n  if (err || !d) {\n    add(nodeName, 'CRITICAL', 'Connectivity', 'unreachable', 'Health check FAILED / server unreachable: ' + err);\n    srv.status = 'CRITICAL';\n    servers.push(srv); continue;\n  }\n\n  const nm = srv.name = d.host || nodeName;\n  const cores = num(d.cores) || 1;\n  let s;\n\n  // ---- CPU ----\n  const top = arr(d.topCpu).slice(0, 3).map(p => `${p.name} ${p.cpuPct}%`).join(', ');\n  s = hi(num(d.cpuPct), T.cpu.warn, T.cpu.crit);\n  if (s) add(nm, s, 'CPU', 'cpu', `CPU ${d.cpuPct}% (warn ${T.cpu.warn} / crit ${T.cpu.crit}). Top: ${top}`);\n  const cq = num(d.cpuQueue);\n  if (cq != null) { s = hi(cq / cores, T.cpuQueuePerCore.warn, T.cpuQueuePerCore.crit); if (s) add(nm, s, 'CPU', 'cpuq', `Processor queue ${cq} on ${cores} cores (${(cq / cores).toFixed(1)} per core)`); }\n\n  // ---- Memory ----\n  const topM = arr(d.topMem).slice(0, 3).map(p => `${p.name} ${p.memMB} MB`).join(', ');\n  s = hi(num(d.memUsedPct), T.mem.warn, T.mem.crit);\n  if (s) add(nm, s, 'Memory', 'mem', `RAM ${d.memUsedPct}% used (${d.memFreeGB} GB free of ${d.memTotalGB} GB). Top: ${topM}`);\n  s = hi(num(d.commitPct), T.commit.warn, T.commit.crit);\n  if (s) add(nm, s, 'Memory', 'commit', `Commit charge ${d.commitPct}% (RAM + pagefile nearly exhausted)`);\n\n  // ---- Disk space ----\n  for (const v of arr(d.volumes)) {\n    const fp = num(v.freePct), fg = num(v.freeGB);\n    s = lo(fp, T.diskFreePct.warn, T.diskFreePct.crit);\n    if (fg != null && fg <= T.diskFreeGB.crit) s = 'CRITICAL';\n    if (s) add(nm, s, 'DiskSpace', 'vol:' + v.mount, `Volume ${v.mount} ${v.label ? '(' + v.label + ') ' : ''}only ${fp}% free (${fg} GB of ${v.sizeGB} GB)`);\n  }\n\n  // ---- Disk IO ----\n  for (const x of arr(d.diskIO)) {\n    const rl = (num(x['avg. disk sec/read']) || 0) * 1000, wl = (num(x['avg. disk sec/write']) || 0) * 1000;\n    const ri = num(x['disk reads/sec']) || 0, wi = num(x['disk writes/sec']) || 0;\n    const q = num(x['current disk queue length']) || 0;\n    const row = { disk: x.disk, rl, wl, iops: ri + wi, rmb: (num(x['disk read bytes/sec']) || 0) / 1048576, wmb: (num(x['disk write bytes/sec']) || 0) / 1048576, q };\n    srv.io.push(row);\n    if (row.iops >= T.minIops) {\n      s = hi(Math.max(rl, wl), T.latencyMs.warn, T.latencyMs.crit);\n      if (s) add(nm, s, 'DiskIO', 'lat:' + x.disk, `Disk ${x.disk} latency read ${rl.toFixed(1)} ms / write ${wl.toFixed(1)} ms at ${row.iops.toFixed(0)} IOPS`);\n    }\n    s = hi(q, T.queue.warn, T.queue.crit);\n    if (s) add(nm, s, 'DiskIO', 'q:' + x.disk, `Disk ${x.disk} queue length ${q.toFixed(1)}`);\n  }\n\n  // ---- Event logs ----\n  let evCrit = 0, evErr = 0;\n  for (const e of arr(d.events)) {\n    if (IGNORE_EVENTS.some(g => g.p.test(e.provider || '') && g.ids.includes(+e.id))) continue;\n    const k = KNOWN.find(g => g.ids.includes(+e.id) && g.p.test(e.provider || ''));\n    let sev = e.level === 1 ? 'CRITICAL' : 'WARNING';\n    if (k && !k.svc) sev = 'CRITICAL';\n    if (sev === 'CRITICAL') evCrit += e.count; else evErr += e.count;\n    const label = k ? k.d : (e.level === 1 ? 'Critical event' : 'Error event');\n    add(nm, sev, 'EventLog', `evt:${e.log}:${e.provider}:${e.id}`, `${label} - ${e.log}/${e.provider} ID ${e.id} x${e.count}: ${String(e.msg || '').slice(0, 180)}`);\n  }\n  s = hi(num(d.failedLogons), T.failedLogons.warn, T.failedLogons.crit);\n  if (s) add(nm, s, 'Security', 'logon', `${d.failedLogons} failed logons (4625) in the last ${INTERVAL_MIN + 1} min - possible brute force`);\n  if (num(d.lockouts) > 0) add(nm, 'WARNING', 'Security', 'lockout', `${d.lockouts} account lockout(s) (4740)`);\n\n  // ---- Services / reboot ----\n  const dbSvc = arr(d.db && d.db.services);\n  for (const sv of arr(d.stoppedAutoSvc)) {\n    if (IGNORE_SERVICES.includes(sv.name) || dbSvc.some(x => x.name === sv.name) || num(sv.exit) === 0) continue;\n    add(nm, 'WARNING', 'Service', 'svc:' + sv.name, `Auto-start service stopped: ${sv.display} (${sv.name}), exit code ${sv.exit}`);\n  }\n  if (d.pendingReboot) add(nm, 'WARNING', 'System', 'reboot-pending', 'Pending reboot (patches/updates waiting)');\n  if (num(d.uptimeHrs) != null && num(d.uptimeHrs) < 1) add(nm, 'WARNING', 'System', 'recent-boot', `Server rebooted recently (uptime ${d.uptimeHrs} h)`);\n\n  // ---- Database ----\n  srv.isDb = dbSvc.length > 0;\n  for (const sv of dbSvc) if (sv.start === 'Auto' && sv.state !== 'Running') add(nm, 'CRITICAL', 'Database', 'dbsvc:' + sv.name, `Database service \"${sv.display}\" is ${sv.state}`);\n  const sq = (d.db && d.db.sql) || {};\n  const ple = num(sq['Page life expectancy']);\n  if (ple != null && ple < T.sqlPLE.warn) add(nm, 'WARNING', 'Database', 'sql-ple', `SQL Server page life expectancy ${ple}s (< ${T.sqlPLE.warn}s = memory pressure)`);\n  const chr = num(sq['Buffer cache hit ratio']);\n  if (chr != null && chr < T.sqlCacheHit.warn) add(nm, 'WARNING', 'Database', 'sql-cache', `SQL buffer cache hit ratio ${chr}%`);\n  if (num(sq['Memory Grants Pending']) > 0) add(nm, 'WARNING', 'Database', 'sql-grants', `SQL memory grants pending: ${sq['Memory Grants Pending']}`);\n  if (num(sq['Number of Deadlocks/sec']) > 0) add(nm, 'WARNING', 'Database', 'sql-deadlock', `SQL deadlocks/sec: ${sq['Number of Deadlocks/sec']}`);\n\n  srv.evCrit = evCrit; srv.evErr = evErr;\n  servers.push(srv);\n}\n\nfor (const srv of servers) {\n  const mine = issues.filter(i => i.server === srv.name || i.server === srv.node);\n  srv.issues = mine;\n  srv.status = mine.some(i => i.sev === 'CRITICAL') ? 'CRITICAL' : mine.length ? 'WARNING' : 'HEALTHY';\n}\nconst nCrit = issues.filter(i => i.sev === 'CRITICAL').length;\nconst nWarn = issues.filter(i => i.sev === 'WARNING').length;\nconst overall = servers.length === 0 ? 'UNKNOWN' : nCrit ? 'CRITICAL' : nWarn ? 'WARNING' : 'HEALTHY';\n\n// ---- send / suppress logic (state kept in workflow static data; works when the workflow is Active) ----\nconst sd = $getWorkflowStaticData('global');\nconst fp = issues.map(i => `${i.server}|${i.sev}|${i.key}`).sort().join(';');\nconst parts = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());\nconst hh = +parts.find(p => p.type === 'hour').value % 24, mm = +parts.find(p => p.type === 'minute').value;\nlet send = false, reason = '';\nif (issues.length) {\n  const changed = fp !== sd.lastFp;\n  const stale = !sd.lastSent || (Date.now() - sd.lastSent) > REPEAT_HOURS * 3600e3;\n  if (changed || stale) { send = true; reason = changed ? 'new/changed' : 'reminder'; sd.lastSent = Date.now(); }\n  sd.lastFp = fp;\n} else {\n  if (sd.lastFp) { send = true; reason = 'recovered'; }\n  sd.lastFp = '';\n}\nif (!send && hh === DAILY_REPORT_HOUR && mm < INTERVAL_MIN) { send = true; reason = 'daily summary'; }\nif ($execution.mode === 'test') { send = true; reason = reason || 'manual test'; }\n\n// ---- HTML ----\nconst C = { CRITICAL: '#c62828', WARNING: '#ef6c00', HEALTHY: '#2e7d32', UNKNOWN: '#546e7a' };\nconst badge = s => `<span style=\"background:${C[s] || C.UNKNOWN};color:#fff;padding:2px 9px;border-radius:10px;font-size:12px;font-weight:bold\">${esc(s)}</span>`;\nconst th = t => `<th style=\"text-align:left;padding:6px 10px;background:#eceff1;font-size:12px\">${t}</th>`;\nconst td = (t, st = '') => `<td style=\"padding:6px 10px;border-bottom:1px solid #e0e0e0;font-size:13px;${st}\">${t}</td>`;\nconst pctCell = (v, w, c, inv) => { const sev = inv ? lo(v, w, c) : hi(v, w, c); return td(v == null ? '-' : v + '%', sev ? `color:${C[sev]};font-weight:bold` : ''); };\n\nlet html = `<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:820px;margin:auto;color:#263238\">\n<div style=\"background:${C[overall]};color:#fff;padding:14px 18px;border-radius:6px 6px 0 0\"><div style=\"font-size:18px;font-weight:bold\">Windows Server Health - ${esc(overall)}</div>\n<div style=\"font-size:12px;opacity:.9\">${new Date().toLocaleString('en-GB', { timeZone: TZ })} (${esc(TZ)}) | ${nCrit} critical, ${nWarn} warning | trigger: ${esc(reason || 'n/a')}</div></div>\n<table style=\"border-collapse:collapse;width:100%;margin-top:12px\"><tr>${['Server', 'Status', 'CPU', 'RAM', 'Commit', 'Min disk free', 'Worst disk latency', 'Events crit/err'].map(th).join('')}</tr>`;\nfor (const sv of servers) {\n  const d = sv.d;\n  if (!d) { html += `<tr>${td('<b>' + esc(sv.name) + '</b>')}${td(badge('CRITICAL'))}${td('UNREACHABLE', 'color:#c62828;font-weight:bold')}${td('')}${td('')}${td('')}${td('')}${td('')}</tr>`; continue; }\n  const minFree = Math.min(...arr(d.volumes).map(v => num(v.freePct)).filter(v => v != null), 100);\n  const worst = Math.max(0, ...sv.io.filter(r => r.iops >= T.minIops).map(r => Math.max(r.rl, r.wl)));\n  html += `<tr>${td('<b>' + esc(sv.name) + '</b>' + (sv.isDb ? ' <span style=\"color:#1565c0;font-size:11px\">[DB]</span>' : ''))}${td(badge(sv.status))}${pctCell(num(d.cpuPct), T.cpu.warn, T.cpu.crit)}${pctCell(num(d.memUsedPct), T.mem.warn, T.mem.crit)}${pctCell(num(d.commitPct), T.commit.warn, T.commit.crit)}${pctCell(minFree, T.diskFreePct.warn, T.diskFreePct.crit, true)}${td(worst.toFixed(1) + ' ms', hi(worst, T.latencyMs.warn, T.latencyMs.crit) ? 'color:#c62828;font-weight:bold' : '')}${td(sv.evCrit + ' / ' + sv.evErr)}</tr>`;\n}\nhtml += '</table>';\n\nif (issues.length) {\n  const sorted = [...issues].sort((a, b) => (a.sev === b.sev ? 0 : a.sev === 'CRITICAL' ? -1 : 1) || a.server.localeCompare(b.server));\n  html += `<h3 style=\"margin:18px 0 6px\">Findings</h3><table style=\"border-collapse:collapse;width:100%\"><tr>${['Sev', 'Server', 'Area', 'Detail'].map(th).join('')}</tr>`;\n  for (const i of sorted) html += `<tr>${td(badge(i.sev))}${td(esc(i.server))}${td(esc(i.cat))}${td(esc(i.msg))}</tr>`;\n  html += '</table>';\n} else html += '<p style=\"color:#2e7d32;font-weight:bold;margin-top:14px\">No findings. All checks within thresholds.</p>';\n\nfor (const sv of servers) {\n  const d = sv.d; if (!d) continue;\n  html += `<h3 style=\"margin:20px 0 4px;border-bottom:2px solid #cfd8dc\">${esc(sv.name)} <span style=\"font-weight:normal;font-size:12px;color:#607d8b\">${esc(d.os)} | uptime ${esc(d.uptimeHrs)} h | ${esc(d.cores)} cores | RAM ${esc(d.memTotalGB)} GB</span></h3>`;\n  html += `<table style=\"border-collapse:collapse;width:100%\"><tr>${['Volume', 'Size GB', 'Free GB', 'Free %'].map(th).join('')}</tr>`;\n  for (const v of arr(d.volumes)) html += `<tr>${td(esc(v.mount) + (v.label ? ' (' + esc(v.label) + ')' : ''))}${td(v.sizeGB)}${td(v.freeGB)}${pctCell(num(v.freePct), T.diskFreePct.warn, T.diskFreePct.crit, true)}</tr>`;\n  html += `</table><table style=\"border-collapse:collapse;width:100%;margin-top:8px\"><tr>${['Physical disk', 'Read ms', 'Write ms', 'IOPS', 'Read MB/s', 'Write MB/s', 'Queue'].map(th).join('')}</tr>`;\n  for (const r of sv.io) html += `<tr>${td(esc(r.disk))}${td(r.rl.toFixed(1))}${td(r.wl.toFixed(1))}${td(r.iops.toFixed(0))}${td(r.rmb.toFixed(1))}${td(r.wmb.toFixed(1))}${td(r.q.toFixed(1))}</tr>`;\n  html += '</table>';\n  html += `<p style=\"font-size:12px;margin:8px 0 0\"><b>Top CPU:</b> ${arr(d.topCpu).map(p => esc(p.name) + ' ' + p.cpuPct + '%').join(', ') || '-'}<br><b>Top RAM:</b> ${arr(d.topMem).map(p => esc(p.name) + ' ' + p.memMB + ' MB').join(', ') || '-'}`;\n  if (sv.isDb) html += `<br><b>Database:</b> ${arr(d.db.services).map(x => esc(x.display) + ' = ' + esc(x.state)).join('; ')} | listening ports: ${arr(d.db.ports).join(', ') || 'none'}${Object.keys(d.db.sql || {}).length ? ' | SQL: ' + Object.entries(d.db.sql).map(([k, v]) => esc(k) + '=' + v).join(', ') : ''}`;\n  html += '</p>';\n}\nhtml += '<p style=\"font-size:11px;color:#90a4ae;margin-top:20px\">Generated by n8n - Windows Health Check. Thresholds are set in the \"Analyze\" node.</p></div>';\n\nconst subject = `[${overall}] Windows Health: ${nCrit} critical / ${nWarn} warning - ${servers.map(s => s.name).join(', ')}${reason ? ' (' + reason + ')' : ''}`;\nreturn [{ json: { send, reason, overall, nCrit, nWarn, subject, html } }];\n"
+      },
+      "id": "6fef5eff-6ec7-473c-97ef-a578d8ffa400",
+      "name": "Analyze",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        592,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.send }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "083e35fa-745d-4a2f-a9c4-e35bbfbb9a41",
+      "name": "Send email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        752,
+        -16
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "monitoring@yourdomain.com",
+        "toEmail": "you@yourdomain.com",
+        "subject": "={{ $json.subject }}",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "id": "73a15455-2923-4047-b924-036863f4f06f",
+      "name": "Email report",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1104,
+        400
+      ],
+      "webhookId": "9eae9e34-5b94-4ff5-99e8-a0bf419ddfb5",
+      "notes": "Select your SMTP credential and set From/To"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/users/systems@ninestars.in/sendMail",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={\n  \"message\": {\n    \"subject\": {{ JSON.stringify($json.subject) }},\n    \"body\": {\n      \"contentType\": \"HTML\",\n      \"content\": {{ JSON.stringify($json.html) }}\n    },\n    \"toRecipients\": [\n      {\n        \"emailAddress\": {\n          \"address\": \"prem.d@ninestars.in\"\n        }\n      }\n    ]\n  },\n  \"saveToSentItems\": true\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        992,
+        144
+      ],
+      "id": "f76bb952-8eb8-40f9-9234-d1227580f17c",
+      "name": "Send Inventory Email",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "microsoftOAuth2Api": {
+          "id": "eqyL4wgU6sHg9ZJM",
+          "name": "Microsoft account"
+        },
+        "oAuth2Api": {
+          "id": "y5IDVbZRYipTQitN",
+          "name": "Unnamed credential"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Every 15 min": {
+      "main": [
+        [
+          {
+            "node": "Build PowerShell command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual test": {
+      "main": [
+        [
+          {
+            "node": "Build PowerShell command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build PowerShell command": {
+      "main": [
+        [
+          {
+            "node": "SSH - Server 3",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "SSH - Server 1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "SSH - Server 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SSH - Server 1": {
+      "main": [
+        [
+          {
+            "node": "Wait for all 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SSH - Server 2": {
+      "main": [
+        [
+          {
+            "node": "Wait for all 3",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "SSH - Server 3": {
+      "main": [
+        [
+          {
+            "node": "Wait for all 3",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for all 3": {
+      "main": [
+        [
+          {
+            "node": "Analyze",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze": {
+      "main": [
+        [
+          {
+            "node": "Send email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email?": {
+      "main": [
+        [
+          {
+            "node": "Send Inventory Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "0975913b-56e9-4de5-a647-cd01de4e6c9b",
+  "meta": {
+    "instanceId": "684055168b6a002a13a990f1f85459120e79f2860545a56b5af3df6b4d8a4084"
+  },
+  "id": "2Fm9OMlgJTOVmrPm",
+  "tags": []
+}
